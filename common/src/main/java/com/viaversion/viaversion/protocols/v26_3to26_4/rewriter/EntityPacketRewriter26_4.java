@@ -17,11 +17,15 @@
  */
 package com.viaversion.viaversion.protocols.v26_3to26_4.rewriter;
 
+import com.viaversion.viaversion.api.data.FullMappings;
 import com.viaversion.viaversion.api.data.entity.TrackedEntity;
 import com.viaversion.viaversion.api.minecraft.entities.EntityType;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_4;
 import com.viaversion.viaversion.api.minecraft.entitydata.types.EntityDataTypes26_3;
+import com.viaversion.viaversion.api.minecraft.item.Item;
+import com.viaversion.viaversion.api.minecraft.item.ItemBase;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPacket26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
@@ -30,11 +34,16 @@ import com.viaversion.viaversion.protocols.v26_3to26_4.Protocol26_3To26_4;
 import com.viaversion.viaversion.protocols.v26_3to26_4.storage.HeadYawStorage;
 import com.viaversion.viaversion.protocols.v26_3to26_4.storage.ProtocolStorables26_4;
 import com.viaversion.viaversion.rewriter.EntityRewriter;
+import java.util.Arrays;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 public final class EntityPacketRewriter26_4 extends EntityRewriter<ClientboundPacket26_3, Protocol26_3To26_4> {
 
     private static final int ENTITY_PATHS_SUBSCRIPTION_ID = 5;
+    private static final int RELEASE_USE_ITEM_ACTION = 6;
     private static final int CANCEL_USE_ITEM_ACTION = 7;
+    private static final int SWAP_ITEM_WITH_OFFHAND_ACTION = 8;
+    private static final int OFF_HAND_SLOT = 9;
 
     public EntityPacketRewriter26_4(final Protocol26_3To26_4 protocol) {
         super(protocol);
@@ -77,11 +86,84 @@ public final class EntityPacketRewriter26_4 extends EntityRewriter<ClientboundPa
 
         protocol.registerServerbound(ServerboundPackets26_3.PLAYER_ACTION, wrapper -> {
             final int action = wrapper.read(Types.VAR_INT);
-            if (action == CANCEL_USE_ITEM_ACTION) {
+            final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+            if (action != CANCEL_USE_ITEM_ACTION) {
+                if (action == SWAP_ITEM_WITH_OFFHAND_ACTION) {
+                    final boolean[] items = storables.releaseSafeItems();
+                    final boolean held = items[storables.selectedSlot()];
+                    items[storables.selectedSlot()] = items[OFF_HAND_SLOT];
+                    items[OFF_HAND_SLOT] = held;
+                }
+                wrapper.write(Types.VAR_INT, action > CANCEL_USE_ITEM_ACTION ? action - 1 : action);
+                return;
+            }
+
+            // Releasing only stops using the item, except for bows, crossbows and tridents
+            if (storables.releaseSafeItems()[storables.usedSlot()]) {
+                wrapper.write(Types.VAR_INT, RELEASE_USE_ITEM_ACTION);
+                return;
+            }
+
+            // 1.16+ servers stop using the item in the main hand when the selected slot changes
+            if (storables.usedSlot() == OFF_HAND_SLOT || wrapper.user().getProtocolInfo().serverProtocolVersion().olderThan(ProtocolVersion.v1_16)) {
                 wrapper.cancel();
                 return;
             }
-            wrapper.write(Types.VAR_INT, action > CANCEL_USE_ITEM_ACTION ? action - 1 : action);
+
+            final int slot = storables.selectedSlot();
+            final PacketWrapper selectOther = wrapper.create(ServerboundPackets26_3.SET_CARRIED_ITEM);
+            selectOther.write(Types.SHORT, (short) ((slot + 1) % 9));
+            selectOther.sendToServer(Protocol26_3To26_4.class);
+
+            wrapper.clearPacket();
+            wrapper.setPacketType(ServerboundPackets26_3.SET_CARRIED_ITEM);
+            wrapper.write(Types.SHORT, (short) slot);
+        });
+        protocol.appendServerbound(ServerboundPackets26_3.USE_ITEM, wrapper -> {
+            final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+            storables.setUsedSlot(wrapper.passthrough(Types.VAR_INT) == 1 ? OFF_HAND_SLOT : storables.selectedSlot());
+        });
+        protocol.appendServerbound(ServerboundPackets26_3.SET_CARRIED_ITEM, wrapper -> {
+            final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+            storables.setSelectedSlot(wrapper.passthrough(Types.SHORT));
+        });
+        protocol.appendClientbound(ClientboundPackets26_3.SET_HELD_SLOT, wrapper -> {
+            final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+            storables.setSelectedSlot(wrapper.passthrough(Types.VAR_INT));
+        });
+
+        protocol.appendClientbound(ClientboundPackets26_3.CONTAINER_SET_CONTENT, wrapper -> {
+            final int containerId = wrapper.get(Types.VAR_INT, 0);
+            final Item[] items = wrapper.get(protocol.mappedTypes().itemArray(), 0);
+            if (containerId != 0) {
+                final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+                storables.setContainer(containerId, items.length);
+            }
+            for (int i = 0; i < items.length; i++) {
+                trackItem(wrapper, containerId, i, items[i], true);
+            }
+        });
+        protocol.appendClientbound(ClientboundPackets26_3.CONTAINER_SET_SLOT, wrapper -> {
+            final int containerId = wrapper.get(Types.VAR_INT, 0);
+            if (containerId != -1) {
+                trackItem(wrapper, containerId, wrapper.get(Types.SHORT, 0), wrapper.get(protocol.mappedTypes().item(), 0), true);
+            }
+        });
+        protocol.appendClientbound(ClientboundPackets26_3.SET_PLAYER_INVENTORY, wrapper -> {
+            final int slot = wrapper.get(Types.VAR_INT, 0);
+            trackItem(wrapper, 0, slot == 40 ? 45 : slot < 9 ? slot + 36 : -1, wrapper.get(protocol.mappedTypes().item(), 0), true);
+        });
+        protocol.appendServerbound(ServerboundPackets26_3.CONTAINER_CLICK, wrapper -> {
+            final int containerId = wrapper.get(Types.VAR_INT, 0);
+            final int changedSlots = wrapper.get(Types.VAR_INT, 3);
+            for (int i = 0; i < changedSlots; i++) {
+                trackItem(wrapper, containerId, wrapper.get(Types.SHORT, i + 1), wrapper.get(Types.HASHED_ITEM, i), false);
+            }
+        });
+        protocol.appendServerbound(ServerboundPackets26_3.SET_CREATIVE_MODE_SLOT, wrapper -> {
+            if (!wrapper.isCancelled()) {
+                trackItem(wrapper, 0, wrapper.get(Types.SHORT, 0), wrapper.get(protocol.types().lengthPrefixedItem(), 0), false);
+            }
         });
 
         protocol.registerClientbound(ClientboundPackets26_3.MOVE_ENTITY_POS, this::handleVecDelta);
@@ -133,6 +215,30 @@ public final class EntityPacketRewriter26_4 extends EntityRewriter<ClientboundPa
                 wrapper.write(Types.VAR_INT, 0); // Stuck countdown
             }
         });
+    }
+
+    private void trackItem(final PacketWrapper wrapper, final int containerId, final int slot, final @Nullable ItemBase item, final boolean mapped) {
+        final ProtocolStorables26_4 storables = wrapper.user().storables(protocol);
+        final int heldSlot;
+        if (containerId == 0) {
+            heldSlot = slot - 36; // Hotbar, then off hand
+        } else if (containerId == storables.containerId() && storables.containerSize() > 36) {
+            heldSlot = slot - storables.containerSize() + 9; // Hotbar at the end
+        } else {
+            Arrays.fill(storables.releaseSafeItems(), false);
+            return;
+        }
+        if (heldSlot < 0 || heldSlot > OFF_HAND_SLOT) {
+            return;
+        }
+
+        boolean releaseSafe = true;
+        if (item != null && item.amount() > 0) {
+            final FullMappings mappings = protocol.getMappingData().getFullItemMappings();
+            final String identifier = mapped ? mappings.mappedIdentifier(item.identifier()) : mappings.identifier(item.identifier());
+            releaseSafe = !"minecraft:bow".equals(identifier) && !"minecraft:crossbow".equals(identifier) && !"minecraft:trident".equals(identifier);
+        }
+        storables.releaseSafeItems()[heldSlot] = releaseSafe;
     }
 
     private void storeHeadYaw(final PacketWrapper wrapper, final int entityId, final byte headYaw) {

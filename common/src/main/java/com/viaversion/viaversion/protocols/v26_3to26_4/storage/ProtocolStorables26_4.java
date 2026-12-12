@@ -31,6 +31,11 @@ public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
     private byte[] pendingEncryptedSecretKey;
     private byte[] pendingEncryptedChallenge;
     private long biomeZoomSeed;
+    private final boolean[] releaseSafeItems = new boolean[10]; // Hotbar and off hand
+    private int selectedSlot;
+    private int usedSlot;
+    private int containerId;
+    private int containerSize;
 
     public long biomeZoomSeed() {
         return biomeZoomSeed;
@@ -38,6 +43,39 @@ public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
 
     public void setBiomeZoomSeed(final long biomeZoomSeed) {
         this.biomeZoomSeed = biomeZoomSeed;
+    }
+
+    public boolean[] releaseSafeItems() {
+        return releaseSafeItems;
+    }
+
+    public int selectedSlot() {
+        return selectedSlot;
+    }
+
+    public void setSelectedSlot(final int selectedSlot) {
+        this.selectedSlot = selectedSlot;
+    }
+
+    public int usedSlot() {
+        return usedSlot;
+    }
+
+    public void setUsedSlot(final int usedSlot) {
+        this.usedSlot = usedSlot;
+    }
+
+    public int containerId() {
+        return containerId;
+    }
+
+    public int containerSize() {
+        return containerSize;
+    }
+
+    public void setContainer(final int containerId, final int containerSize) {
+        this.containerId = containerId;
+        this.containerSize = containerSize;
     }
 
     public @Nullable String username() {
